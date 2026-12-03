@@ -14,12 +14,10 @@ class KnowledgeBase:
         self.rules.append((conclusion, premises))
 
 
-# Check whether a term is a variable
 def is_variable(term):
     return isinstance(term, str) and term.startswith("?")
 
 
-# Follow variable assignments until a final value is found
 def walk(term, substitution):
     while is_variable(term) and term in substitution:
         new_term = substitution[term]
@@ -33,7 +31,6 @@ def substitute(expression, substitution):
     return tuple(walk(term, substitution) for term in expression)
 
 
-# Unify two expressions
 def unify(pattern, fact, substitution=None):
     if substitution is None:
         substitution = {}
@@ -52,17 +49,14 @@ def unify(pattern, fact, substitution=None):
 
         if is_variable(p):
             substitution[p] = f
-
         elif is_variable(f):
             substitution[f] = p
-
         else:
             return None
 
     return substitution
 
 
-# Give every rule application fresh variable names
 def standardize_rule(conclusion, premises, rule_id):
     variables = {}
 
@@ -82,28 +76,37 @@ def standardize_rule(conclusion, premises, rule_id):
     return rename(conclusion), [rename(p) for p in premises]
 
 
-# Generate possible proofs
-def prove(kb, goal, substitution=None, depth=0, counter=None):
+def prove(kb, goal, substitution=None, depth=0,
+          counter=None, trace=None):
+
     if substitution is None:
         substitution = {}
 
     if counter is None:
         counter = count()
 
+    if trace is None:
+        trace = []
+
     if depth > 50:
         return
 
     goal = substitute(goal, substitution)
 
-    # Check known facts
+    # First, check known facts
     for fact in kb.facts:
         result = unify(goal, fact, substitution)
 
         if result is not None:
-            yield result
+            fact_used = substitute(fact, result)
 
-    # Check rules
+            yield result, trace + [
+                f"FACT: {fact_used}"
+            ]
+
+    # Next, attempt to prove the goal using rules
     for conclusion, premises in kb.rules:
+
         rule_id = next(counter)
 
         fresh_conclusion, fresh_premises = standardize_rule(
@@ -115,36 +118,61 @@ def prove(kb, goal, substitution=None, depth=0, counter=None):
         if result is None:
             continue
 
-        substitutions = [result]
+        substitutions = [(result, trace)]
 
-        # Every premise must be proven
+        # Prove every premise of the rule
         for premise in fresh_premises:
+
             new_substitutions = []
 
-            for current in substitutions:
+            for current, current_trace in substitutions:
+
                 updated_goal = substitute(premise, current)
 
-                for answer in prove(
+                for answer, new_trace in prove(
                     kb,
                     updated_goal,
                     current,
                     depth + 1,
-                    counter
+                    counter,
+                    current_trace
                 ):
-                    new_substitutions.append(answer)
+                    new_substitutions.append(
+                        (answer, new_trace)
+                    )
 
             substitutions = new_substitutions
 
             if not substitutions:
                 break
 
-        for answer in substitutions:
-            yield answer
+        # Record the successful rule application
+        for answer, new_trace in substitutions:
+
+            derived = substitute(fresh_conclusion, answer)
+
+            rule_trace = (
+                f"RULE: {derived} derived using "
+                f"{conclusion} :- {premises}"
+            )
+
+            yield answer, new_trace + [rule_trace]
 
 
-# Main backward-chaining function
+def backward_chain_with_trace(kb, goal):
+    result = next(prove(kb, goal), None)
+
+    if result is None:
+        return False, []
+
+    substitution, trace = result
+
+    return True, trace
+
+
 def backward_chain(kb, goal):
-    return next(prove(kb, goal), None) is not None
+    result, _ = backward_chain_with_trace(kb, goal)
+    return result
 
 
 # --------------------------------
@@ -153,22 +181,68 @@ def backward_chain(kb, goal):
 
 kb = KnowledgeBase()
 
-# Facts
-kb.add_fact(("parent", "John", "Mary"))
-kb.add_fact(("parent", "Mary", "Alice"))
-kb.add_fact(("parent", "Mary", "Bob"))
-kb.add_fact(("parent", "Alice", "Charlie"))
+# 13 facts
+facts = [
+    ("parent", "john", "mary"),
+    ("parent", "john", "david"),
+    ("parent", "mary", "alice"),
+    ("parent", "mary", "bob"),
+    ("parent", "david", "charlie"),
+    ("parent", "david", "emma"),
 
-# Rule 1: Grandparent
+    ("male", "john"),
+    ("male", "david"),
+    ("male", "bob"),
+    ("male", "charlie"),
+
+    ("female", "mary"),
+    ("female", "alice"),
+    ("female", "emma")
+]
+
+for fact in facts:
+    kb.add_fact(fact)
+
+
+# 9 rules
+
+# 1. Grandparent
 kb.add_rule(
-    ("grandparent", "?x", "?z"),
+    ("grandparent", "?x", "?y"),
     [
-        ("parent", "?x", "?y"),
-        ("parent", "?y", "?z")
+        ("parent", "?x", "?z"),
+        ("parent", "?z", "?y")
     ]
 )
 
-# Rule 2: Direct parent is an ancestor
+# 2. Sibling
+kb.add_rule(
+    ("sibling", "?x", "?y"),
+    [
+        ("parent", "?z", "?x"),
+        ("parent", "?z", "?y")
+    ]
+)
+
+# 3. Mother
+kb.add_rule(
+    ("mother", "?x", "?y"),
+    [
+        ("parent", "?x", "?y"),
+        ("female", "?x")
+    ]
+)
+
+# 4. Father
+kb.add_rule(
+    ("father", "?x", "?y"),
+    [
+        ("parent", "?x", "?y"),
+        ("male", "?x")
+    ]
+)
+
+# 5. Direct ancestor
 kb.add_rule(
     ("ancestor", "?x", "?y"),
     [
@@ -176,7 +250,7 @@ kb.add_rule(
     ]
 )
 
-# Rule 3: Recursive ancestor
+# 6. Recursive ancestor
 kb.add_rule(
     ("ancestor", "?x", "?y"),
     [
@@ -185,21 +259,50 @@ kb.add_rule(
     ]
 )
 
+# 7. Descendant
+kb.add_rule(
+    ("descendant", "?x", "?y"),
+    [
+        ("ancestor", "?y", "?x")
+    ]
+)
+
+# 8. Grandmother
+kb.add_rule(
+    ("grandmother", "?x", "?y"),
+    [
+        ("grandparent", "?x", "?y"),
+        ("female", "?x")
+    ]
+)
+
+# 9. Grandfather
+kb.add_rule(
+    ("grandfather", "?x", "?y"),
+    [
+        ("grandparent", "?x", "?y"),
+        ("male", "?x")
+    ]
+)
+
 
 # --------------------------------
 # RUN TESTS
 # --------------------------------
 
-if __name__ == "__main__":
+def run_tests():
 
     tests = [
-        (("parent", "John", "Mary"), True),
-        (("grandparent", "John", "Alice"), True),
-        (("ancestor", "John", "Charlie"), True),
-        (("ancestor", "John", "Alice"), True),
-        (("ancestor", "Mary", "Bob"), True),
-        (("parent", "Alice", "John"), False),
-        (("grandparent", "Mary", "John"), False),
+        (("parent", "john", "mary"), True),
+        (("grandparent", "john", "alice"), True),
+        (("ancestor", "john", "charlie"), True),
+        (("ancestor", "john", "alice"), True),
+        (("mother", "mary", "alice"), True),
+        (("father", "john", "david"), True),
+        (("sibling", "alice", "bob"), True),
+        (("parent", "alice", "john"), False),
+        (("grandparent", "mary", "john"), False),
+        (("ancestor", "alice", "john"), False)
     ]
 
     print("\nBACKWARD CHAINING TEST RESULTS\n")
@@ -207,12 +310,37 @@ if __name__ == "__main__":
     passed = 0
 
     for query, expected in tests:
+
         result = backward_chain(kb, query)
 
         if result == expected:
             print(f"PASS: {query} -> {result}")
             passed += 1
         else:
-            print(f"FAIL: {query} -> {result} (Expected {expected})")
+            print(
+                f"FAIL: {query} -> {result} "
+                f"(Expected {expected})"
+            )
 
     print(f"\nResults: {passed}/{len(tests)} tests passed")
+
+
+def main():
+
+    run_tests()
+
+    query = ("ancestor", "john", "charlie")
+
+    result, trace = backward_chain_with_trace(kb, query)
+
+    print("\nINFERENCE TRACE")
+    print("Query:", query)
+
+    for step in trace:
+        print(step)
+
+    print("\nFinal Answer:", "TRUE" if result else "FALSE")
+
+
+if __name__ == "__main__":
+    main()
